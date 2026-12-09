@@ -18,8 +18,9 @@ pub struct DpInfo {
 pub async fn get_dp_info(url: &str, api_key: Option<&str>) -> Result<DpInfo, String> {
     let info = get_server_info(url, api_key).await?;
 
+    // ensoul: attn_dp_size when the engine reports one, else dp_size
     let dp_size = info
-        .dp_size
+        .routable_dp_size()
         .ok_or_else(|| format!("No dp_size in response from {}", url))?;
 
     let model_id = info

@@ -33,6 +33,8 @@ pub struct ServerInfo {
     pub served_model_name: Option<String>,
     pub tp_size: Option<usize>,
     pub dp_size: Option<usize>,
+    // ensoul: newer SGLang reports the attention-DP width here and leaves dp_size at 1
+    pub attn_dp_size: Option<usize>,
     pub load_balance_method: Option<String>,
     pub disaggregation_mode: Option<String>,
     pub version: Option<String>,
@@ -41,6 +43,20 @@ pub struct ServerInfo {
     pub max_prefill_tokens: Option<usize>,
     pub max_running_requests: Option<usize>,
     pub max_num_reqs: Option<usize>,
+}
+
+impl ServerInfo {
+    /// Number of DP ranks a request can be routed to (`routed_dp_rank`).
+    ///
+    /// ensoul: SGLang with `--enable-dp-attention` now moves that width from
+    /// `dp_size` to `attn_dp_size` and reports `dp_size: 1`. Reading only
+    /// `dp_size` registers a single `@0` worker and pins every request to rank 0.
+    pub fn routable_dp_size(&self) -> Option<usize> {
+        match self.attn_dp_size {
+            Some(attn) if attn > 1 => Some(attn),
+            _ => self.dp_size,
+        }
+    }
 }
 
 /// Model information returned from /model_info endpoint.
@@ -242,6 +258,8 @@ impl StepExecutor<LocalWorkerWorkflowData> for DiscoverMetadataStep {
                 if let Ok(server_info) =
                     get_server_info(&config.url, config.api_key.as_deref()).await
                 {
+                    // ensoul: label the routable width, so it matches the `@rank` workers
+                    let routable_dp_size = server_info.routable_dp_size();
                     if let Some(model_path) = server_info.model_path.filter(|s| !s.is_empty()) {
                         labels.insert("model_path".to_string(), model_path);
                     }
@@ -253,7 +271,7 @@ impl StepExecutor<LocalWorkerWorkflowData> for DiscoverMetadataStep {
                     if let Some(tp_size) = server_info.tp_size {
                         labels.insert("tp_size".to_string(), tp_size.to_string());
                     }
-                    if let Some(dp_size) = server_info.dp_size {
+                    if let Some(dp_size) = routable_dp_size {
                         labels.insert("dp_size".to_string(), dp_size.to_string());
                     }
                     if let Some(load_balance_method) = server_info.load_balance_method {
@@ -316,5 +334,32 @@ impl StepExecutor<LocalWorkerWorkflowData> for DiscoverMetadataStep {
 
     fn is_retryable(&self, _error: &WorkflowError) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod routable_dp_size_tests {
+    use super::ServerInfo;
+
+    fn parse(json: &str) -> ServerInfo {
+        serde_json::from_str(json).expect("server_info should parse")
+    }
+
+    #[test]
+    fn attention_dp_width_is_used_when_dp_size_is_one() {
+        // What catch-up SGLang reports for --tp-size 4 --dp-size 4 --enable-dp-attention.
+        let info = parse(r#"{"tp_size": 4, "dp_size": 1, "attn_dp_size": 4}"#);
+        assert_eq!(info.routable_dp_size(), Some(4));
+    }
+
+    #[test]
+    fn dp_size_is_used_when_attention_dp_width_is_absent_or_one() {
+        // Older engines have no attn_dp_size field.
+        assert_eq!(parse(r#"{"dp_size": 4}"#).routable_dp_size(), Some(4));
+        assert_eq!(
+            parse(r#"{"dp_size": 2, "attn_dp_size": 1}"#).routable_dp_size(),
+            Some(2)
+        );
+        assert_eq!(parse(r#"{"tp_size": 4}"#).routable_dp_size(), None);
     }
 }
