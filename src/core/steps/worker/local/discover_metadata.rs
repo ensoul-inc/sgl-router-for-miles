@@ -33,6 +33,8 @@ pub struct ServerInfo {
     pub served_model_name: Option<String>,
     pub tp_size: Option<usize>,
     pub dp_size: Option<usize>,
+    // ensoul: SGLang resolves `--dp-size N --enable-dp-attention` into attn_dp_size=N, dp_size=1.
+    pub attn_dp_size: Option<usize>,
     pub load_balance_method: Option<String>,
     pub disaggregation_mode: Option<String>,
     pub version: Option<String>,

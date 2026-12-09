@@ -67,6 +67,41 @@ async fn fan_out(
         .await
 }
 
+// ensoul: fan_out at each worker's base URL (one server per DP-aware worker group).
+async fn fan_out_base(
+    workers: &[Arc<dyn Worker>],
+    client: &reqwest::Client,
+    endpoint: &str,
+    method: reqwest::Method,
+) -> Vec<WorkerResponse> {
+    let futures: Vec<_> = workers
+        .iter()
+        .map(|worker| {
+            let client = client.clone();
+            let url = worker.base_url().to_string();
+            let full_url = format!("{}/{}", url, endpoint);
+            let api_key = worker.api_key().clone();
+            let method = method.clone();
+
+            async move {
+                let mut req = client.request(method, &full_url).timeout(REQUEST_TIMEOUT);
+                if let Some(key) = api_key {
+                    req = req.bearer_auth(key);
+                }
+                WorkerResponse {
+                    url,
+                    result: req.send().await,
+                }
+            }
+        })
+        .collect();
+
+    stream::iter(futures)
+        .buffer_unordered(MAX_CONCURRENT)
+        .collect()
+        .await
+}
+
 pub enum EngineMetricsResult {
     Ok(String),
     Err(String),
@@ -239,7 +274,14 @@ impl WorkerManager {
             return EngineMetricsResult::Err("No available workers".to_string());
         }
 
-        let responses = fan_out(&workers, client, "metrics", reqwest::Method::GET).await;
+        // ensoul: DP-aware workers share one server (url@rank); scrape each server's /metrics once,
+        // at its base URL, since `url@rank/metrics` is not an HTTP address.
+        let mut seen = std::collections::HashSet::new();
+        let workers: Vec<_> = workers
+            .into_iter()
+            .filter(|w| seen.insert(w.base_url().to_string()))
+            .collect();
+        let responses = fan_out_base(&workers, client, "metrics", reqwest::Method::GET).await;
 
         let mut metric_packs = Vec::new();
         for resp in responses {

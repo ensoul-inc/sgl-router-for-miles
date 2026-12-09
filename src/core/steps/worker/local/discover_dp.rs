@@ -21,6 +21,9 @@ pub async fn get_dp_info(url: &str, api_key: Option<&str>) -> Result<DpInfo, Str
     let dp_size = info
         .dp_size
         .ok_or_else(|| format!("No dp_size in response from {}", url))?;
+    // ensoul: newer SGLang reports attention-DP ranks as attn_dp_size with dp_size=1; a DP-aware
+    // router that read only dp_size registered rank 0 and pinned every request to it.
+    let dp_size = dp_size * info.attn_dp_size.unwrap_or(1).max(1);
 
     let model_id = info
         .model_id
